@@ -64,6 +64,11 @@ export default function RoomAllocationPage({
   const [previousAllocationData, setPreviousAllocationData] = useState([]);
   const [isCheckingPrevious, setIsCheckingPrevious] = useState(false);
 
+  // [v2.1.0] وضعیت «مبنای اولیهٔ تخصیص» — پرسش یک‌بار؛ فقط با تغییر زمان‌بندی استاد تکرار می‌شود
+  const [baseState, setBaseState] = useState(null);
+  const [showBaseDialog, setShowBaseDialog] = useState(false);
+  const [isApplyingChanges, setIsApplyingChanges] = useState(false);
+
   // همگام‌سازی با props
   useEffect(() => {
     if (propRoomAllocationData) {
@@ -123,8 +128,63 @@ export default function RoomAllocationPage({
   useEffect(() => {
     if (workflowId) {
       checkPreviousAllocation(workflowId);
+      fetchBaseState(workflowId); // [v2.1.0]
     }
   }, [workflowId]);
+
+  // ============================================================
+  // [v2.1.0] مبنا: اگر زمان‌بندی استاد نسبت به آخرین درج مبنا تغییر کرده باشد
+  // فقط در آن صورت دیالوگ نمایش داده می‌شود؛ در حالت unchanged دیگر سؤال نمی‌آید.
+  // ============================================================
+  const fetchBaseState = async (scenarioId) => {
+    if (!scenarioId) return;
+    try {
+      const resp = await axios.get(`/api/room-allocation-base/state/${scenarioId}`);
+      const st = resp.data;
+      setBaseState(st);
+      setShowBaseDialog(!!(st && st.status === "changed"));
+    } catch (err) {
+      console.warn("⚠️ بررسی وضعیت مبنای تخصیص ممکن نشد:", err.message);
+      setBaseState(null);
+      setShowBaseDialog(false);
+    }
+  };
+
+  const handleBaseApplyChanges = async () => {
+    if (!baseState || !Array.isArray(baseState.changed_ids) || baseState.changed_ids.length === 0) {
+      setShowBaseDialog(false);
+      return;
+    }
+    setIsApplyingChanges(true);
+    try {
+      const resp = await axios.post("/api/room-allocation-base/apply-changes", {
+        scenario_id: parseInt(workflowId),
+        class_ids: baseState.changed_ids,
+      });
+      alert(`✅ ${resp.data?.message || "تخصیص تغییرات انجام شد."}` +
+        ` (از ستون زمان‌بندی: ${resp.data?.from_column ?? 0} کلاس، اکتشافی: ${resp.data?.heuristic ?? 0} کلاس)`);
+      setShowBaseDialog(false);
+      // بارگذاری تخصیص‌های به‌روزشده
+      const r2 = await axios.get(`/api/room-allocation/${workflowId}`);
+      if (Array.isArray(r2.data) && r2.data.length > 0) {
+        setRoomAllocationData(r2.data);
+      }
+    } catch (err) {
+      const errorMsg = err.response?.data?.detail || err.message || "خطا در تخصیص تغییرات";
+      alert("خطا در تخصیص تغییرات: " + errorMsg);
+    } finally {
+      setIsApplyingChanges(false);
+    }
+  };
+
+  const handleBaseDismiss = async () => {
+    try {
+      await axios.post("/api/room-allocation-base/dismiss", { scenario_id: parseInt(workflowId) });
+    } catch (e) {
+      console.warn("⚠️ ثبت انصراف مبنا ممکن نشد:", e.message);
+    }
+    setShowBaseDialog(false);
+  };
 
   // بارگذاری تخصیص قبلی در صورت درخواست کاربر
   const loadPreviousAllocation = () => {
@@ -603,11 +663,7 @@ export default function RoomAllocationPage({
           >
             {loading || isLoadingData || isCheckingPrevious ? "در حال بارگذاری..." : "تخصیص اتاق"}
           </button>
-          {roomAllocationData.length > 0 && (
-            <button onClick={onClear} className="btn-clear">
-              پاک کردن نتایج
-            </button>
-          )}
+          {/* [v2.1.0] دکمهٔ «پاک کردن نتایج» مطابق درخواست حذف شد */}
           {!effectiveInstructorData && !isLoadingData && (
             <button onClick={handleRetryLoad} className="btn-secondary">
               🔄 تلاش مجدد
@@ -632,6 +688,46 @@ export default function RoomAllocationPage({
               <br />
               یا با کلیک روی "تخصیص اتاق"، تخصیص جدید انجام دهید (تخصیص قبلی بازنویسی می‌شود).
             </p>
+          </div>
+        )}
+
+        {/* [v2.1.0] دیالوگ تغییر زمان‌بندی استاد نسبت به مبنای قبلی — فقط با تغییر نمایش داده می‌شود */}
+        {showBaseDialog && baseState && baseState.summary && (
+          <div className="info-box info-warning" style={{ marginBottom: "1rem", border: "2px solid #f39c12" }}>
+            <span className="info-icon">⚠️</span>
+            <div>
+              <p style={{ marginTop: 0 }}>
+                <strong>برنامهٔ زمان‌بندی استاد نسبت به آخرین درج مبنا تغییر کرده است.</strong>
+                <br />
+                میزان تغییرات: {baseState.summary.added} درس جدید، {baseState.summary.removed} حذف‌شده، {baseState.summary.updated} ویرایش‌شده
+                (مجموعاً {baseState.summary.total_changed} کلاس از {baseState.classes_count} کلاس).
+              </p>
+              <p style={{ marginBottom: "8px" }}>آیا مایلید تخصیص اتاق برای همین تغییرات انجام شود؟</p>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  onClick={handleBaseApplyChanges}
+                  disabled={isApplyingChanges}
+                  className="btn-primary"
+                  style={{ padding: "8px 14px", borderRadius: "6px", border: "none", cursor: isApplyingChanges ? "wait" : "pointer", fontWeight: "bold" }}
+                >
+                  {isApplyingChanges ? "در حال انجام..." : `✅ بله، فقط برای ${baseState.summary.total_changed} کلاسِ تغییرکرده`}
+                </button>
+                <button
+                  onClick={handleBaseDismiss}
+                  className="btn-secondary"
+                  style={{ padding: "8px 14px", borderRadius: "6px", border: "1px solid #ccc", cursor: "pointer" }}
+                >
+                  📂 خیر، مبنای قبلی سر جایش بماند
+                </button>
+                <button
+                  onClick={() => { setShowBaseDialog(false); handleProcess(); }}
+                  className="btn-secondary"
+                  style={{ padding: "8px 14px", borderRadius: "6px", border: "1px solid #ccc", cursor: "pointer" }}
+                >
+                  🔄 درج مجدد کامل به‌عنوان مبنای اولیه
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -683,9 +779,10 @@ export default function RoomAllocationPage({
         )}
 
         {/* نمایش برنامه زمان‌بندی اولیه */}
+        {/* [v2.1.0] وقتی نتایج تخصیص موجود است، دکمه به همسطر دکمه‌های جدول/ماتریس منتقل می‌شود */}
         {effectiveInstructorData && effectiveInstructorData.assigned?.length > 0 && (
           <div style={{ marginBottom: "2rem" }}>
-            {!showSchedule ? (
+            {roomAllocationData.length === 0 && !showSchedule ? (
               <button
                 onClick={() => setShowSchedule(true)}
                 className="btn-secondary"
@@ -703,7 +800,8 @@ export default function RoomAllocationPage({
               >
                 📋 نمایش برنامه زمانبندی
               </button>
-            ) : (
+            ) : null}
+            {showSchedule ? (
               <div className="schedule-preview">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
                   <h4 style={{ margin: 0 }}>📋 برنامه زمانبندی فعلی (کلاس‌های دارای استاد و زمان)</h4>
@@ -743,16 +841,33 @@ export default function RoomAllocationPage({
                   {roomsList.length > 0 && ` | تعداد اتاق‌های موجود: ${roomsList.length}`}
                 </div>
               </div>
-            )}
+            ) : null}
           </div>
         )}
 
         {/* نتایج تخصیص */}
         {roomAllocationData.length > 0 && (
           <div className="result-container">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "8px" }}>
-              <h4 style={{ margin: 0 }}>🏢 نتایج تخصیص اتاق</h4>
+            {/* [v2.1.0] عنوان «نتایج تخصیص اتاق» حذف شد؛ دکمهٔ «نمایش برنامه زمانبندی» همسطر بقیهٔ دکمه‌هاست */}
+            <div style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "8px" }}>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                {effectiveInstructorData && effectiveInstructorData.assigned?.length > 0 && !showSchedule && (
+                  <button
+                    onClick={() => setShowSchedule(true)}
+                    className="btn-secondary"
+                    style={{
+                      padding: "8px 16px",
+                      borderRadius: "6px",
+                      border: "1px solid #4A90D9",
+                      background: "#E8F0FE",
+                      color: "#4A90D9",
+                      cursor: "pointer",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    📋 نمایش برنامه زمانبندی
+                  </button>
+                )}
                 <button
                   onClick={() => { setShowTable(true); setShowMatrix(false); }}
                   className="btn-secondary"

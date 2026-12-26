@@ -1188,6 +1188,65 @@ export default function InstructorTimePage({
     setEditingClassIndex(null);
   };
 
+  // [v2.1.0] باز کردن مودال ویرایش از روی خودِ آیتم (برای دکمهٔ ✏️ ماتریس)
+  const openEditModalForItem = (classData) => {
+    if (!classData) return;
+    if (!classData.id) {
+      alert("خطا: شناسه کلاس وجود ندارد. لطفاً صفحه را دوباره بارگذاری کنید.");
+      return;
+    }
+    setEditingClassIndex(-1); // شاخص مهم نیست؛ داده از خود آیتم می‌آید
+    setEditModalData({
+      id: classData.id || null,
+      course_name: classData.course_name || classData.course_title || "",
+      group_number: classData.group_number ? parseInt(classData.group_number) : 1,
+      level: classData.level || "",
+      term: classData.term || "",
+      unique_code: classData.unique_code || "",
+      units: classData.units || 2,
+      instructor_code: classData.instructor_code || "",
+      day: classData.day !== undefined ? parseInt(classData.day) : 0,
+      start: classData.start || classData.start_time || "07:30",
+      end: classData.end || classData.end_time || "09:15",
+    });
+    setIsEditModalOpen(true);
+  };
+
+  // [v2.1.0] حذف کلاس از ماتریس (بازگشت به لیست تخصیص‌نیافته‌ها)
+  const handleMatrixClassDelete = async (classData) => {
+    if (!classData || !classData.id) {
+      alert("خطا: شناسه کلاس وجود ندارد.");
+      return;
+    }
+    const validWorkflowId = parseInt(workflowId);
+    if (isNaN(validWorkflowId) || validWorkflowId <= 0) {
+      alert("خطا: شناسه جلسه (workflow) معتبر نیست.");
+      return;
+    }
+    const ok = window.confirm(
+      `آیا از حذف کلاس «${classData.course_name || classData.course_title} (گروه ${classData.group_number || 1})» مطمئن هستید؟\n` +
+      "کلاس از برنامهٔ هفتگی حذف و به لیست کلاس‌های بدون زمان‌بندی بازمی‌گردد."
+    );
+    if (!ok) return;
+    try {
+      const resp = await axios.delete(`/api/schedule/workflow/schedule/class/${classData.id}`, {
+        params: { basket_id: parseInt(basketId), workflow_id: validWorkflowId },
+      });
+      alert(`🗑️ ${resp.data?.message || "کلاس حذف شد."}`);
+      const reloaded = await reloadScheduleData();
+      if (!reloaded) {
+        setError("بارگذاری مجدد داده‌ها با مشکل مواجه شد. لطفاً صفحه را رفرش کنید.");
+        alert("بارگذاری مجدد داده‌ها با مشکل مواجه شد. لطفاً صفحه را رفرش کنید.");
+      } else {
+        setUpdateCounter(prev => prev + 1);
+      }
+    } catch (err) {
+      console.error("[handleMatrixClassDelete] خطا:", err);
+      const errorMsg = err.response?.data?.detail || err.message || "خطا در حذف کلاس";
+      alert("خطا در حذف کلاس: " + (typeof errorMsg === 'object' ? JSON.stringify(errorMsg) : errorMsg));
+    }
+  };
+
   const handleEditModalChange = (field, value) => {
     setEditModalData(prev => ({ ...prev, [field]: value }));
   };
@@ -1716,6 +1775,103 @@ export default function InstructorTimePage({
   ];
 
   // ============================
+  // [v2.1.0] لیست تخصیص دستی: هر درس «بدون تکرار گروه» و دسته‌بندی بر اساس مقطع.
+  // هر گروه به‌صورت یک دکمهٔ جدا در سطر درس می‌آید تا تخصیصِ هر گروه همچنان جداگانه انجام شود.
+  // ============================
+  const groupedManualCourses = useMemo(() => {
+    const byCourse = new Map();
+    filteredManualAssignments.forEach((item) => {
+      const key = `${item.unique_code || item.course_name}`;
+      if (!byCourse.has(key)) {
+        byCourse.set(key, {
+          course_name: item.course_name || "",
+          unique_code: item.unique_code || "",
+          level: (item.level && String(item.level).trim()) || "بدون مقطع",
+          term: item.term || "",
+          units: item.units || 2,
+          groups: [],
+        });
+      }
+      byCourse.get(key).groups.push(item);
+    });
+    const byLevel = new Map();
+    byCourse.forEach((course) => {
+      if (!byLevel.has(course.level)) byLevel.set(course.level, []);
+      byLevel.get(course.level).push(course);
+    });
+    return Array.from(byLevel.entries()).sort((a, b) => String(a[0]).localeCompare(String(b[0]), "fa"));
+  }, [filteredManualAssignments]);
+
+  const realManualIndex = (item) =>
+    manualAssignments.findIndex(
+      (a) =>
+        String(a.unique_code || a.course_name) === String(item.unique_code || item.course_name) &&
+        String(a.group_number) === String(item.group_number) &&
+        (a.id ?? null) === (item.id ?? null)
+    );
+
+  const renderGroupedManualList = () => {
+    if (groupedManualCourses.length === 0) return null;
+    return (
+      <div>
+        {groupedManualCourses.map(([level, courses]) => (
+          <div key={level} style={{ marginBottom: "1.5rem" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", color: "#2c3e50", borderBottom: "2px solid #3498db", paddingBottom: "6px" }}>
+              🎓 مقطع: {level} <span style={{ fontSize: "0.85rem", color: "#888" }}>({courses.length} درس)</span>
+            </h4>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.95rem" }}>
+              <thead>
+                <tr style={{ backgroundColor: "#f2f6fa" }}>
+                  <th style={{ padding: "8px", border: "1px solid #dde3ea", textAlign: "right" }}>درس</th>
+                  <th style={{ padding: "8px", border: "1px solid #dde3ea", textAlign: "center" }}>واحد</th>
+                  <th style={{ padding: "8px", border: "1px solid #dde3ea", textAlign: "right" }}>کد یکتا</th>
+                  <th style={{ padding: "8px", border: "1px solid #dde3ea", textAlign: "right" }}>گروه‌ها (برای تخصیص/ویرایش روی گروه کلیک کنید)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {courses.map((course) => (
+                  <tr key={`${course.unique_code || course.course_name}`}>
+                    <td style={{ padding: "8px", border: "1px solid #dde3ea" }}>{course.course_name}</td>
+                    <td style={{ padding: "8px", border: "1px solid #dde3ea", textAlign: "center" }}>{course.units}</td>
+                    <td style={{ padding: "8px", border: "1px solid #dde3ea" }}>{course.unique_code || "—"}</td>
+                    <td style={{ padding: "8px", border: "1px solid #dde3ea" }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {course.groups.map((g) => {
+                          const idx = realManualIndex(g);
+                          const hasInstructor = g.instructor_code && String(g.instructor_code).trim() !== "";
+                          const instName = hasInstructor ? (instructorNameLookup[g.instructor_code] || g.instructor_code) : null;
+                          return (
+                            <button
+                              key={`${g.unique_code || g.course_name}_${g.group_number}_${g.id ?? ""}`}
+                              onClick={() => idx >= 0 && openModalForAssignment(idx)}
+                              title={instName ? `گروه ${g.group_number} — استاد: ${instName} — برای ویرایش کلیک کنید` : `گروه ${g.group_number} — برای تخصیص استاد و زمان کلیک کنید`}
+                              style={{
+                                border: hasInstructor ? "1px solid #27ae60" : "1px solid #b8cfe4",
+                                borderRadius: "6px",
+                                padding: "4px 10px",
+                                cursor: "pointer",
+                                fontSize: "0.85rem",
+                                backgroundColor: hasInstructor ? "#eafaf1" : "#fff",
+                                color: "#2c3e50",
+                              }}
+                            >
+                              گروه {g.group_number}{instName ? ` ✓ ${instName}` : " ✏️"}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  // ============================
   // تابع تشخیص تداخل‌های زمانی
   // ============================
   const findConflicts = (data) => {
@@ -2161,6 +2317,8 @@ export default function InstructorTimePage({
                     timePreferences={timePreferences}
                     getDayName={getDayName}
                     onClassUpdate={handleMatrixClassUpdate}
+                    onClassEdit={openEditModalForItem}
+                    onClassDelete={handleMatrixClassDelete}
                     instructorList={instructorList}
                     isLoading={loadingInstructors}
                     validSlotsMap={validSlotsMap}
@@ -2211,7 +2369,8 @@ export default function InstructorTimePage({
               <p className="hint-text">برای هر کلاس، استاد، روز و بازه زمانی مجاز را انتخاب کنید. سپس روی "ذخیره تخصیص‌های دستی" کلیک کنید.</p>
             </div>
             {renderDayFilters()}
-            <EditableDataTable data={filteredManualAssignments} columns={manualColumns} title="" editable={false} />
+            {/* [v2.1.0] فهرست به تفکیک مقطع؛ هر درس بدون تکرار گروه */}
+            {renderGroupedManualList()}
             {filteredManualAssignments.length === 0 && selectedDay !== null && debouncedSearchTerm === "" && (
               <div className="no-data-message">هیچ کلاسی برای روز {dayNames[selectedDay]} در لیست تخصیص دستی وجود ندارد.</div>
             )}

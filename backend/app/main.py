@@ -25,6 +25,7 @@ from app.api.routes_time_preferences import router as time_preferences_router
 from app.api.routes_workflow import router as workflow_router
 from app.api.routes_baskets import router as baskets_router
 from app.api.routes_room_allocation import router as room_allocation_router
+from app.api.routes_room_allocation_base import router as room_allocation_base_router  # [v2.1.0]
 from app.api.routes_optimization import router as optimization_router
 from app.services.schedule.slot_times import router as slot_times_router
 from app.api import test_report
@@ -92,7 +93,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Intelligent University Scheduler",
-    version="2.0.0",
+    version="2.1.0",
     description="سامانه هوشمند برنامه‌ریزی درسی دانشگاهی با قابلیت گام‌به‌گام و مدیریت فرایند",
     lifespan=lifespan
 )
@@ -127,6 +128,7 @@ app.include_router(workflow_router, tags=["Workflow"])
 app.include_router(baskets_router, prefix="/api", tags=["Baskets"])
 app.include_router(optimization_router, prefix="/api")
 app.include_router(room_allocation_router)
+app.include_router(room_allocation_base_router)  # [v2.1.0] مبنا + تخصیص فقط تغییرات
 app.include_router(test_report.router)
 app.include_router(slot_times_router)
 

@@ -665,6 +665,13 @@ export default function Dashboard() {
       console.log("🏢 نتیجه تخصیص اتاق:", result);
       setRoomAllocationData(result.allocated || result.data || result);
       alert("تخصیص اتاق انجام شد.");
+      // [v2.1.0] ثبت مبنای تخصیص اتاق — تا تغییر زمان‌بندی استاد، پرسش تکرار نمی‌شود
+      try {
+        await axios.post("/api/room-allocation-base/apply", { scenario_id: parseInt(wfId) });
+        console.log("📌 مبنای تخصیص اتاق ثبت شد.");
+      } catch (e2) {
+        console.warn("⚠️ ثبت مبنای تخصیص ممکن نشد:", e2.message);
+      }
     } catch (e) {
       console.error("خطا در تخصیص اتاق:", e);
       alert("خطا در تخصیص اتاق: " + e.message);

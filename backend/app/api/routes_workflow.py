@@ -37,6 +37,59 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/schedule/workflow", tags=["workflow"])
 
 
+# ===== [v2.1.0] تطبیق نرم نام درس (نیم‌فاصله/فاصله/حروف عربی/ارقام فارسی) =====
+def _norm_fa(text: Optional[str]) -> str:
+    """نرمال‌سازی متن فارسی برای تطبیق نام درس:
+    حذف نیم‌فاصله و فاصله‌ها، یکسان‌سازی ي/ك عربی، تبدیل ارقام فارسی/عربی."""
+    if not text:
+        return ""
+    s = str(text)
+    # نیم‌فاصله‌ها و نویسه‌های کنترلی جهت
+    for ch in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff"):
+        s = s.replace(ch, "")
+    # حروف عربی → فارسی
+    s = s.replace("ي", "ی").replace("ك", "ک").replace("ة", "ه")
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("ؤ", "و").replace("ئ", "ی").replace("ٰ", "ا")
+    # ارقام فارسی/عربی → لاتین
+    fa_digits = "۰۱۲۳۴۵۶۷۸۹"
+    ar_digits = "٠١٢٣٤٥٦٧٨٩"
+    for i, d in enumerate(fa_digits):
+        s = s.replace(d, str(i))
+    for i, d in enumerate(ar_digits):
+        s = s.replace(d, str(i))
+    # حذف همهٔ فاصله‌ها و یکسان‌سازی حروف
+    return "".join(s.split()).lower()
+
+
+def _find_unique_course(db: Session, course_name: str) -> Optional["UniqueCourse"]:
+    """یافتن درس یکتا با تطبیق نرم: دقیق → نرمال‌شده → شامل‌بودن."""
+    if not course_name:
+        return None
+    # ۱) تطبیق دقیق
+    uc = db.query(UniqueCourse).filter(UniqueCourse.title == course_name).first()
+    if uc:
+        return uc
+    # ۲) تطبیق نرمال‌شده (نیم‌فاصله/فاصله/حروف عربی/ارقام)
+    norm_name = _norm_fa(course_name)
+    if norm_name:
+        for cand in db.query(UniqueCourse).all():
+            if _norm_fa(cand.title) == norm_name:
+                return cand
+    # ۳) تطبیق شامل‌بودن (رفتار قدیمی)
+    uc = db.query(UniqueCourse).filter(
+        UniqueCourse.title.ilike(f"%{course_name}%")
+    ).first()
+    if uc:
+        return uc
+    # ۴) شامل‌بودن نرمال‌شده
+    if norm_name:
+        for cand in db.query(UniqueCourse).all():
+            cand_n = _norm_fa(cand.title)
+            if cand_n and (cand_n in norm_name or norm_name in cand_n):
+                return cand
+    return None
+
+
 # ===== توابع کمکی =====
 def extract_term_from_data(data: List[Dict]) -> str:
     """
@@ -560,16 +613,15 @@ def manual_assign_instructors(req: ManualAssignRequest, db: Session = Depends(ge
 
     for assign in req.assignments:
         try:
-            unique_course = db.query(UniqueCourse).filter(
-                UniqueCourse.title == assign.course_name
-            ).first()
-            if not unique_course:
-                unique_course = db.query(UniqueCourse).filter(
-                    UniqueCourse.title.ilike(f"%{assign.course_name}%")
-                ).first()
-            if not unique_course:
-                errors.append(f"درس '{assign.course_name}' یافت نشد")
-                continue
+            unique_course = None
+            if assign.id is None:
+                # [v2.1.0] مسیر افزودن: درس باید در فهرست دروس یکتا باشد (با تطبیق نرم).
+                # مسیر ویرایش (id≠None) به جستجوی UniqueCourse نیاز ندارد؛ کلاس موجود
+                # عنوان درس خودش را دارد و فقط استاد/زمان آن تغییر می‌کند.
+                unique_course = _find_unique_course(db, assign.course_name)
+                if not unique_course:
+                    errors.append(f"درس '{assign.course_name}' یافت نشد")
+                    continue
 
             if assign.instructor_code:
                 conflict_exists = check_conflict(
@@ -682,6 +734,47 @@ def manual_assign_instructors(req: ManualAssignRequest, db: Session = Depends(ge
         "updated_ids": updated_ids,
         "message": f"{success_count} کلاس با موفقیت تخصیص/ویرایش یافت." + (f" {len(errors)} خطا رخ داد." if errors else "")
     }
+
+
+@router.delete("/schedule/class/{class_id}", status_code=status.HTTP_200_OK)
+def delete_scheduled_class(
+    class_id: int,
+    basket_id: int = Query(...),
+    workflow_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    """[v2.1.0] حذف یک کلاس زمان‌بندی‌شده (از ماتریس یا جدول).
+    کلاس به لیست «تخصیص‌نیافته‌ها» بازگردانده می‌شود تا از سبد از دست نرود."""
+    cls = db.query(ScheduledClass).filter(
+        ScheduledClass.id == class_id,
+        ScheduledClass.basket_id == basket_id,
+        ScheduledClass.scenario_id == workflow_id,
+    ).first()
+    if not cls:
+        raise HTTPException(404, detail="کلاس مورد نظر برای این سبد/جلسه یافت نشد")
+
+    # بازگرداندن به لیست تخصیص‌نیافته (در صورت نبود رکورد تکراری)
+    exists_unassigned = db.query(UnassignedClass).filter(
+        UnassignedClass.basket_id == basket_id,
+        UnassignedClass.scenario_id == workflow_id,
+        UnassignedClass.course_code == (cls.course_code or ""),
+        UnassignedClass.group_number == (cls.group_number or 1),
+    ).first()
+    if not exists_unassigned:
+        db.add(UnassignedClass(
+            basket_id=basket_id,
+            scenario_id=workflow_id,
+            course_code=cls.course_code or "",
+            course_title=cls.course_title or "",
+            group_number=cls.group_number or 1,
+            estimated_capacity=cls.predicted_students or 0,
+        ))
+
+    info = f"{cls.course_title or cls.course_code} (گروه {cls.group_number or 1})"
+    db.delete(cls)
+    db.commit()
+    logger.info(f"🗑️ کلاس id={class_id} ({info}) حذف و به لیست تخصیص‌نیافته‌ها بازگشت.")
+    return {"message": f"کلاس «{info}» حذف شد و به لیست کلاس‌های بدون زمان‌بندی بازگشت.", "deleted_id": class_id}
 
 
 # ============================================================

@@ -1432,6 +1432,8 @@ export function InstructorWeeklyMatrix({
   timePreferences,
   getDayName,
   onClassUpdate,
+  onClassEdit,          // [v2.1.0] ویرایش کلاس از ماتریس
+  onClassDelete,        // [v2.1.0] حذف کلاس از ماتریس
   instructorList,
   isLoading,
   validSlotsMap = {},
@@ -1640,6 +1642,29 @@ export function InstructorWeeklyMatrix({
                         >
                           <div>{item.course_name}</div>
                           <div style={{ fontSize: '11px', color: '#555' }}>گروه {item.group_number}</div>
+                          {/* [v2.1.0] ویرایش/حذف درس از ماتریس */}
+                          <div style={{ marginTop: '4px', display: 'flex', justifyContent: 'center', gap: '4px' }}>
+                            {typeof onClassEdit === 'function' && (
+                              <button
+                                title="ویرایش این درس"
+                                onClick={(e) => { e.stopPropagation(); onClassEdit(item); }}
+                                style={{
+                                  border: 'none', borderRadius: '4px', padding: '1px 7px',
+                                  fontSize: '12px', cursor: 'pointer', backgroundColor: '#3498db', color: '#fff',
+                                }}
+                              >✏️</button>
+                            )}
+                            {typeof onClassDelete === 'function' && (
+                              <button
+                                title="حذف این درس (بازگشت به لیست تخصیص‌نیافته)"
+                                onClick={(e) => { e.stopPropagation(); onClassDelete(item); }}
+                                style={{
+                                  border: 'none', borderRadius: '4px', padding: '1px 7px',
+                                  fontSize: '12px', cursor: 'pointer', backgroundColor: '#e74c3c', color: '#fff',
+                                }}
+                              >🗑</button>
+                            )}
+                          </div>
                         </td>
                       );
                     } else {
